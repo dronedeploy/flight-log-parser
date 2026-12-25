@@ -212,7 +212,9 @@ function parseBody(lines: string[], sync?: boolean): Promise<FlightLogRow[]> {
     escape: null,
     from: 1,
     quote: null,
+    record_delimiter: '\n',  // Fixed, so a '\r' inside a line can't split it into extra records.
     relax_column_count: true,
+    to: 2,  // Header and one data row; never build objects for extra records.
   };
 
   return new Promise((resolve, reject) => {

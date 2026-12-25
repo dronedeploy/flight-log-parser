@@ -1,6 +1,6 @@
 import 'jest';
 
-import { parseLog } from '../parser';
+import { parseLog, MAX_HEADER_LENGTH, MAX_HEADER_COLUMNS } from '../parser';
 import { FlightLog } from '../types';
 
 const path = require('path');
@@ -26,6 +26,18 @@ describe('test parsing troublesome logs', () => {
       const { metaData } = parsedLog;
 
       expect((metaData.session.end as Date).toISOString()).toBe('2018-06-04T20:32:38.000Z');
+    });
+  });
+
+  describe('oversized header row', () => {
+    it('should reject a header row that is too long', async () => {
+      const log = 'Date/Time' + 'A'.repeat(MAX_HEADER_LENGTH) + '\nx\n';
+      await expect(parseLog(log)).rejects.toThrow('longer than');
+    });
+
+    it('should reject a header row with too many columns', async () => {
+      const log = 'Date/Time' + '\tA'.repeat(MAX_HEADER_COLUMNS) + '\nx\n';
+      await expect(parseLog(log)).rejects.toThrow('more than');
     });
   });
 });

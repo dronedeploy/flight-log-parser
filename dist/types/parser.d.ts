@@ -1,4 +1,6 @@
 import { FlightLog, FlightLogEvent } from './types';
+export declare const MAX_HEADER_LENGTH = 16384;
+export declare const MAX_HEADER_COLUMNS = 512;
 export type Subscriber<T> = (value: T) => void;
 export type ErrorSubscriber = (value: any) => void;
 export type CompletionSubscriber = () => void;

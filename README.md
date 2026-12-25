@@ -41,6 +41,8 @@ $ node dist/__example__/index.js
 ### Function method
 The `parseLog` method of `Flight log parser` takes in a `String` that is generated from a DroneDeploy flight log and it returns a `FlightLog` object.
 
+The returned promise is rejected if the row header line (the line starting with `Date/Time`) is longer than 16384 characters or has more than 512 columns.
+
 ### Type objects
 ##### FlightLog
 `FlightLog` object separates a flight log to two parts: `metaData` and `rows`.

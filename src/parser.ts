@@ -1,4 +1,3 @@
-import { parse } from 'csv-parse';
 import { parse as syncParse } from 'csv-parse/sync';
 
 import { FlightLogRow, FlightLogHeader, FlightLogMetaData, FlightLog, FlightLogEvent } from './types';
@@ -33,6 +32,28 @@ const META_REGEX = {
   organizationId: /^Organization ID\s+(.+)$/,
   platform: /^Platform\s+(.+)$/,
 };
+
+// Limits on the row header. Real logs have headers of about 3.5 KB and 135 columns. Each data row loops over every
+// header column, so these limits bound the work done per data line.
+export const MAX_HEADER_LENGTH = 16384;
+export const MAX_HEADER_COLUMNS = 512;
+
+const CSV_OPTIONS = {
+  delimiter: '\t',
+  escape: null,
+  from: 1,
+  quote: null,
+  record_delimiter: '\n',
+  relax_column_count: true,
+};
+
+interface HeaderColumn {
+  name: FlightLogHeader;
+  isInt: boolean;
+  isFloat: boolean;
+  isBool: boolean;
+  isDate: boolean;
+}
 
 export type Subscriber<T> = (value: T) => void;
 export type ErrorSubscriber = (value: any) => void;
@@ -98,7 +119,8 @@ export class QuasiSubject<T> implements QuasiObservable<T> {
 export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable<FlightLogEvent> {
   const headerMetaLines: string[] = [];
   let meta = {} as FlightLogMetaData;
-  let rowHeaderLine: string;
+  let headerColumns: HeaderColumn[];
+  let failed = false;
   let row: FlightLogRow;
 
   const progress = { index: 0, completed: false };
@@ -107,13 +129,20 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
 
   logStream.subscribe((line: string) => {
     line = line.trim();
-    if (!line.length) {
+    if (!line.length || failed) {
       return;
     }
 
-    if (!rowHeaderLine) {
+    if (!headerColumns) {
       if (line.startsWith(FlightLogHeader.DateTime.split(' ')[0])) {  // Strip off timezone.
-        rowHeaderLine = line;
+        try {
+          headerColumns = parseHeader(line);
+        } catch (err) {
+          // Deliver the error asynchronously, like completion, so that late subscribers (e.g. toPromise()) see it.
+          failed = true;
+          setTimeout(() => result.error(err), 0);
+          return;
+        }
         meta = parseMetaData(headerMetaLines, []);
         result.next({
           meta,
@@ -151,7 +180,7 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
         }, 0);
       }
     } else {
-      parseBody([rowHeaderLine, line], true).then((rows) => {
+      parseBody(headerColumns, line).then((rows) => {
         row = rows[0];
         meta.session.end = row[FlightLogHeader.DateTime];
         meta.session.elapsed = row[FlightLogHeader.ElapsedTime];
@@ -205,61 +234,59 @@ export function parseLog(log: String): Promise<FlightLog> {
   });
 }
 
-function parseBody(lines: string[], sync?: boolean): Promise<FlightLogRow[]> {
-  const text = lines.join('\n');
-  const options = {
-    delimiter: '\t',
-    escape: null,
-    from: 1,
-    quote: null,
-    relax_column_count: true,
-  };
+function parseHeader(line: string): HeaderColumn[] {
+  if (line.length > MAX_HEADER_LENGTH) {
+    throw new Error(`Flight log header row is longer than ${MAX_HEADER_LENGTH} characters`);
+  }
+  const names: string[] = syncParse(line, CSV_OPTIONS)[0] || [];
+  if (names.length > MAX_HEADER_COLUMNS) {
+    throw new Error(`Flight log header row has more than ${MAX_HEADER_COLUMNS} columns`);
+  }
+  return names.map((rawName) => {
+    const name = rawName.trim() as FlightLogHeader;
+    return {
+      name,
+      isInt: INT_FIELDS.has(name),
+      isFloat: FLOAT_FIELDS.has(name),
+      isBool: BOOL_FIELDS.has(name),
+      isDate: DATE_FIELDS.has(name),
+    };
+  });
+}
 
-  return new Promise((resolve, reject) => {
-    const onResults = (err: any, result: string[][]) => {
-      if (err) {
-        return reject(err);
-      }
+function parseBody(headers: HeaderColumn[], line: string): Promise<FlightLogRow[]> {
+  return new Promise((resolve) => {
+    const rows: string[][] = syncParse(line, CSV_OPTIONS);
 
-      const [headers, ...rows] = result;
+    const logs = rows.map((row) => {
+      const log = {} as FlightLogRow;
+      for (let i = 0; i < headers.length; i++) {
+        const header = headers[i];
+        let value: any = row[i];
 
-      const logs = rows.map((row) => {
-        const log = {} as FlightLogRow;
-        for (let i = 0; i < headers.length; i++) {
-          const header = headers[i].trim() as FlightLogHeader;
-          let value: any = row[i];
-
-          if (INT_FIELDS.has(header)) {
-            value = parseInt(value, 10);
-          }
-
-          if (FLOAT_FIELDS.has(header)) {
-            value = parseFloat(value);
-          }
-
-          if (BOOL_FIELDS.has(header)) {
-            value = value !== '0';
-          }
-
-          if (DATE_FIELDS.has(header)) {
-            value = fromUtcDateStr(value);
-          }
-
-          log[header] = value;
+        if (header.isInt) {
+          value = parseInt(value, 10);
         }
 
-        return log;
-      });
+        if (header.isFloat) {
+          value = parseFloat(value);
+        }
 
-      resolve(logs);
-    };
-    if (sync) {
-      const results = syncParse(text, options);
-      onResults(undefined, results);
-    } else {
-      // @ts-ignore
-      parse(text, options, onResults);
-    }
+        if (header.isBool) {
+          value = value !== '0';
+        }
+
+        if (header.isDate) {
+          value = fromUtcDateStr(value);
+        }
+
+        log[header.name] = value;
+      }
+
+      return log;
+    });
+
+    resolve(logs);
   });
 }
 

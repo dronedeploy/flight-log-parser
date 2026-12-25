@@ -5,33 +5,39 @@ import { FlightLogRow, FlightLogHeader, FlightLogMetaData, FlightLog, FlightLogE
 import { INT_FIELDS, BOOL_FIELDS, FLOAT_FIELDS, DATE_FIELDS } from './field-types';
 
 
+// Metadata and footer lines in real logs are under 100 characters. Longer ones are ignored before any metadata
+// pattern runs, so the uploader cannot make matching expensive.
+const MAX_META_LINE_LENGTH = 1024;
+
+// The value must start with a non-whitespace character, so there is only one place where the `\s+` separator can end.
+// With `(.+)` a failing line made the engine try every split of the whitespace run, which is quadratic.
 const META_REGEX = {
-  appVersion: /^#DroneDeploy\s+(.+)$/,
-  sessionId: /^Session ID\s+(.+)$/,
-  sessionStart: /^Session Start\s+(.+)$/,
-  sessionEnd: /^Date\/Time \(UTC\)\s+(.+)$/,
-  deviceModel: /^Device Model\s+(.+)$/,
-  deviceOS: /^Device Operating System\s+(.+)$/,
-  aircraftModel: /^Aircraft Model\s+(.+)$/,
-  aircraftName: /^Aircraft Name\s+(.+)$/,
-  aircraftFirmware: /^Aircraft Firmware\s+(.+)$/,
-  batteryChargeVolume: /^Full Charge Volume \(mAh\)\s+(.+)$/,
-  batteryRemainingLife: /^Remaining Life \(%\)\s+(.+)$/,
-  batteryDischarges: /^Discharges\s+(.+)$/,
-  batteryCells: /^Battery Cells Number\s+(.+)$/,
-  batterySerialNumber: /^Battery Serial Number\s+(.+)$/,
-  batteryFirmware: /^Battery Firmware\s+(.+)$/,
-  fcSerialNumber: /^Flight Controller Serial Number\s+(.+)$/,
-  fcFirmware: /^Flight Controller Firmware\s+(.+)$/,
+  appVersion: /^#DroneDeploy\s+(\S.*)$/,
+  sessionId: /^Session ID\s+(\S.*)$/,
+  sessionStart: /^Session Start\s+(\S.*)$/,
+  sessionEnd: /^Date\/Time \(UTC\)\s+(\S.*)$/,
+  deviceModel: /^Device Model\s+(\S.*)$/,
+  deviceOS: /^Device Operating System\s+(\S.*)$/,
+  aircraftModel: /^Aircraft Model\s+(\S.*)$/,
+  aircraftName: /^Aircraft Name\s+(\S.*)$/,
+  aircraftFirmware: /^Aircraft Firmware\s+(\S.*)$/,
+  batteryChargeVolume: /^Full Charge Volume \(mAh\)\s+(\S.*)$/,
+  batteryRemainingLife: /^Remaining Life \(%\)\s+(\S.*)$/,
+  batteryDischarges: /^Discharges\s+(\S.*)$/,
+  batteryCells: /^Battery Cells Number\s+(\S.*)$/,
+  batterySerialNumber: /^Battery Serial Number\s+(\S.*)$/,
+  batteryFirmware: /^Battery Firmware\s+(\S.*)$/,
+  fcSerialNumber: /^Flight Controller Serial Number\s+(\S.*)$/,
+  fcFirmware: /^Flight Controller Firmware\s+(\S.*)$/,
   footerLines: /^#Flight Recorder Session End|^Date\/Time \(UTC\)|^Elapsed Time \(sec\)/,
-  gimbalFirmware: /^Gimbal Firmware\s+(.+)$/,
-  rcSerialNumber: /^Remote Control Serial Number\s+(.+)$/,
-  rcFirmware: /^Remote Control Firmware\s+(.+)$/,
-  cameraSerialNumber: /^Camera Serial Number\s+(.+)$/,
-  elapsedTime: /^Elapsed Time \(sec\)\s+(.+)$/,
-  userId: /^User ID\s+(.+)$/,
-  organizationId: /^Organization ID\s+(.+)$/,
-  platform: /^Platform\s+(.+)$/,
+  gimbalFirmware: /^Gimbal Firmware\s+(\S.*)$/,
+  rcSerialNumber: /^Remote Control Serial Number\s+(\S.*)$/,
+  rcFirmware: /^Remote Control Firmware\s+(\S.*)$/,
+  cameraSerialNumber: /^Camera Serial Number\s+(\S.*)$/,
+  elapsedTime: /^Elapsed Time \(sec\)\s+(\S.*)$/,
+  userId: /^User ID\s+(\S.*)$/,
+  organizationId: /^Organization ID\s+(\S.*)$/,
+  platform: /^Platform\s+(\S.*)$/,
 };
 
 export type Subscriber<T> = (value: T) => void;
@@ -120,13 +126,18 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
           rowIndex: progress.index
         });
       } else {
-        headerMetaLines.push(line);
+        if (line.length <= MAX_META_LINE_LENGTH) {
+          headerMetaLines.push(line);
+        }
         progress.index++;
       }
       return;
     }
 
     if (META_REGEX.footerLines.test(line)) {
+      if (line.length > MAX_META_LINE_LENGTH) {
+        return;
+      }
       if (META_REGEX.sessionEnd.test(line)) {
         end = fromUtcDateStr(findMatch([line], META_REGEX.sessionEnd));
       } else if (META_REGEX.elapsedTime.test(line)) {

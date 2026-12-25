@@ -4,6 +4,14 @@ import { parse as syncParse } from 'csv-parse/sync';
 import { FlightLogRow, FlightLogHeader, FlightLogMetaData, FlightLog, FlightLogEvent } from './types';
 import { INT_FIELDS, BOOL_FIELDS, FLOAT_FIELDS, DATE_FIELDS } from './field-types';
 
+const KNOWN_FIELDS = new Set<string>(Object.values(FlightLogHeader));
+
+export interface ParseLogOptions {
+  /** Maximum number of columns in the row header line. Default 512. */
+  maxColumns?: number;
+  /** Maximum number of data rows. Default 100000. */
+  maxRows?: number;
+}
 
 const META_REGEX = {
   appVersion: /^#DroneDeploy\s+(.+)$/,
@@ -95,7 +103,14 @@ export class QuasiSubject<T> implements QuasiObservable<T> {
     }
 }
 
-export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable<FlightLogEvent> {
+export function parseLogStream(
+  logStream: QuasiSubject<string>,
+  options: ParseLogOptions = {},
+): QuasiObservable<FlightLogEvent> {
+  const maxColumns = options.maxColumns ?? 512;
+  const maxRows = options.maxRows ?? 100000;
+  let rowCount = 0;
+  let failed = false;
   const headerMetaLines: string[] = [];
   let meta = {} as FlightLogMetaData;
   let rowHeaderLine: string;
@@ -104,8 +119,16 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
   const progress = { index: 0, completed: false };
   let end: any;
   const result = new QuasiSubject<FlightLogEvent>();
+  const fail = (message: string) => {
+    failed = true;
+    // Deliver asynchronously, like completion, so parseLog's promise has subscribed.
+    setTimeout(() => result.error(new Error(message)), 0);
+  };
 
   logStream.subscribe((line: string) => {
+    if (failed) {
+      return;
+    }
     line = line.trim();
     if (!line.length) {
       return;
@@ -113,6 +136,15 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
 
     if (!rowHeaderLine) {
       if (line.startsWith(FlightLogHeader.DateTime.split(' ')[0])) {  // Strip off timezone.
+        // Split on every character csv-parse may treat as a delimiter, to over-count columns.
+        const columns = line.split(/[\t\r\n]/);
+        if (columns.length > maxColumns) {
+          return fail(`Row header has ${columns.length} columns, more than the maximum of ${maxColumns}`);
+        }
+        // Integer-like keys are stored as array elements and can reserve large backing stores.
+        if (columns.some((c) => /^\d+$/.test(c.trim()))) {
+          return fail('Row header has an integer-like column name');
+        }
         rowHeaderLine = line;
         meta = parseMetaData(headerMetaLines, []);
         result.next({
@@ -135,6 +167,9 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
         // This is the end of the parsing. Because normal lines are parsed through a Promise, they will be delivered
         // asynchronously. So we must ensure that this result is also delivered asynchronously.
         setTimeout(() => {
+          if (failed) {
+            return;  // Let fail() deliver its error instead of completing.
+          }
           const parsedElapsed = elapsed === 'N/A' ? 0 : parseFloat(elapsed);
           if (parsedElapsed) {
             meta.session.elapsed = parsedElapsed;
@@ -151,6 +186,9 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
         }, 0);
       }
     } else {
+      if (++rowCount > maxRows) {
+        return fail(`Log has more than the maximum of ${maxRows} rows`);
+      }
       parseBody([rowHeaderLine, line], true).then((rows) => {
         row = rows[0];
         meta.session.end = row[FlightLogHeader.DateTime];
@@ -176,10 +214,10 @@ export function parseLogStream(logStream: QuasiSubject<string>): QuasiObservable
   return result;
 }
 
-export function parseLog(log: String): Promise<FlightLog> {
+export function parseLog(log: String, options?: ParseLogOptions): Promise<FlightLog> {
   const lines = log.split('\n');
   const subject = new QuasiSubject<string>();
-  const parse = parseLogStream(subject);
+  const parse = parseLogStream(subject, options);
 
   const flightLog: FlightLog = {
     metaData: {} as FlightLogMetaData,
@@ -227,6 +265,10 @@ function parseBody(lines: string[], sync?: boolean): Promise<FlightLogRow[]> {
         const log = {} as FlightLogRow;
         for (let i = 0; i < headers.length; i++) {
           const header = headers[i].trim() as FlightLogHeader;
+          // Store only cells the row has, plus known columns, so a wide header cannot inflate every row.
+          if (i >= row.length && !KNOWN_FIELDS.has(header)) {
+            continue;
+          }
           let value: any = row[i];
 
           if (INT_FIELDS.has(header)) {

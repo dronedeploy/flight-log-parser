@@ -41,6 +41,10 @@ $ node dist/__example__/index.js
 ### Function method
 The `parseLog` method of `Flight log parser` takes in a `String` that is generated from a DroneDeploy flight log and it returns a `FlightLog` object.
 
+`parseLog(log, options)` and `parseLogStream(stream, options)` take optional limits. A log that exceeds one is rejected with an `Error`:
+- `maxColumns` (default 512): the most columns allowed in the row header line. Real logs have about 120 to 135. Integer-like column names are always rejected.
+- `maxRows` (default 100000): the most data rows allowed, about 2.8 hours at 10 rows per second.
+
 ### Type objects
 ##### FlightLog
 `FlightLog` object separates a flight log to two parts: `metaData` and `rows`.

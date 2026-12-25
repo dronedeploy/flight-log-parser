@@ -40,6 +40,7 @@ $ node dist/__example__/index.js
 
 ### Function method
 The `parseLog` method of `Flight log parser` takes in a `String` that is generated from a DroneDeploy flight log and it returns a `FlightLog` object.
+Metadata and footer lines longer than 1024 characters are ignored.
 
 ### Type objects
 ##### FlightLog
